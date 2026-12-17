@@ -196,6 +196,7 @@ def sample_board(state, job, end):
     if any(k=='Z/件数' and hi==0 for k,lo,hi in facts):
         allowed &= np.array([i['q']!='Z' for i in ITEMS])
     pools = tuple(tuple(i for i in tile_indices(t) if allowed[i]) for t in state.tiles)
+    original=allowed.copy()
     pools,allowed=inference8.prune(facts,pools,allowed)
     # Eliminate grades already fully accounted for before proposing new slots.
     forced=[{ITEMS[i]['q'] for i in pool} for pool in pools]
@@ -223,6 +224,9 @@ def sample_board(state, job, end):
         job.info.update(mean_branches=domains,facts=facts)
     particles8.update(getattr(job,'previous',None),state,job,pools,hidden,facts,area)
     job.previous=None
+    from auction.solver.trials import fitting_mass,proposal_scale
+    prior=tuple(i for i,it in enumerate(ITEMS) if allowed[i] or (original[i] and it['q'] in exhausted))
+    job.prior_mass=fitting_mass(prior,weights) if prior!=hidden else None
     plans=endgame.enumerate_space(space.anchors,pools,hidden,state.rows,area,facts,weights,space.bottom_history,job)
     trace=[]
     if plans==[]:raise BoardInfeasible
@@ -282,8 +286,19 @@ def sample_board(state, job, end):
     # Slot dimensions are fixed before any identities are drawn. A rounded
     # size-specific mean often allows only a few item counts.
     from auction.solver.means import size_counts
+    control.prior_mass=job.prior_mass
+    if job.prior_mass and hidden and not plans:
+        control.tilt=proposal_scale(hidden,weights,weights[list(prior)].sum())
     control.size_counts=size_counts(domains,area[1])
     if not all(control.size_counts.values()):raise BoardInfeasible
+    if control.size_counts and {k.split('/')[0] for k in domains}=={f'{s}格' for s in control.size_counts}:
+        from weakref import proxy
+        from auction.solver.size_totals import SizeTotals,size_targets
+        peak_size=next((lo for k,lo,hi in facts if k=='全部/最高品质单件占格' and lo==hi),None)
+        # Keep the large tables local to this call, outside the geometry cache's cycles.
+        size_dp=SizeTotals(size_targets(domains),weights,control.check,peak_size)
+        control.size_dp=proxy(size_dp)
+        job.info['mean_method']='size_red_dp'
     control.area_ratio={} if tight and not plans else None
     control.split_sampler=make_sampler(facts,weights,state.rows*12,len(pools),domains) if len(domains)==2 else None
     use_subtotals=False

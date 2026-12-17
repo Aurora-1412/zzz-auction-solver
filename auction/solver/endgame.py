@@ -79,6 +79,8 @@ def enumerate_space(anchors,pools,hidden,rows,area,facts,weights,history,control
             out.append((tuple(slots),tuple(spots),p))
             return
         denom=sum(v[3] for v in fits)
+        if k>=len(pending) and fits and getattr(control,'prior_mass',None):
+            denom=control.prior_mass(free)
         for mask,g,pos,m in fits:
             if m<=0:continue
             if k<len(pending):

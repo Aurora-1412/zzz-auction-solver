@@ -100,6 +100,38 @@ def rectangle(x,y,w,h):
     return sum(((1<<w)-1)<<(12*j+x) for j in range(y,y+h))
 
 
+def fitting_mass(pool, weights):
+    """Prior mass at the next free cell, before excluding exhausted grades."""
+    shapes = [(w, h, float(weights[list(g)].sum())) for (w,h),g in shape_groups(pool)]
+
+    @lru_cache(maxsize=8192)
+    def total(free):
+        y,x = divmod((free & -free).bit_length()-1,12)
+        return sum(m for w,h,m in shapes if x+w <= 12
+                   and not rectangle(x,y,w,h) & ~free)
+    return total
+
+
+def proposal_scale(pool, weights, total):
+    """Tilt toward larger footprints when many grades have been ruled out.
+
+    Choose a per-cell factor so the tilted pool has the original mass on an
+    open board. Correct the actual proposal at every placement, including
+    boundaries and holes where fewer sizes fit.
+    """
+    mass = np.bincount(AREA[list(pool)],weights=weights[list(pool)])
+    if not mass.sum() or mass.sum()>=total:
+        return None
+    low,high = 1.,total/mass.sum()
+    for _ in range(32):
+        mid = (low+high)/2
+        if np.polynomial.polynomial.polyval(mid,mass)<total:
+            low = mid
+        else:
+            high = mid
+    return tuple(high**i for i in range(len(mass)))
+
+
 def outside_cells(widths):
     """Physical cells outside the current candidate area, in the same 12-column grid."""
     return sum((4095^((1<<int(w))-1))<<(12*y) for y,w in enumerate(() if widths is None else widths))
@@ -827,6 +859,14 @@ def partial_trials(anchors,pools,hidden_pool,facts,profiles,item_weights,room_co
         area_min=max(1,int(np.ceil(area_min)),prefix_minimum(minimum))
         area_max=min(int(area_max),prefix_capacity(caps))
         if area_min>area_max:return None
+    prior_mass=getattr(control,'prior_mass',None)
+    scales=(getattr(control,'tilt',None),)
+    counts=getattr(control,'size_counts',None)
+    if scales[0] and counts and len(counts)>1:
+        # Explore lower count solutions as well as the modal one. Every
+        # proposal has full support and its own inverse correction below.
+        scales=tuple(tuple(s*factor if i in counts else s for i,s in enumerate(scales[0]))
+                     for factor in (1.,.5,.25,.125))
     for batch,profile in enumerate(profiles):
         if control:control.check()
         positions=[(y-1)*12+x-1 for x,y,w,h in anchors]
@@ -899,6 +939,11 @@ def partial_trials(anchors,pools,hidden_pool,facts,profiles,item_weights,room_co
             while free and len(slots)<batch_hi:
                 fits=hidden_fits(free)
                 if can_fill_singles and len(slots)+free.bit_count()<=batch_hi and len(slots)+1>=batch_lo:guide=False
+                tilt=scales[batch%len(scales)] if not guide else None
+                if prior_mass and fits:
+                    if tilt:
+                        fits=[(mask,g,m*tilt[mask.bit_count()]) for mask,g,m in fits]
+                    layout_mass*=sum(t[2] for t in fits)/prior_mass(free)
                 if guide:
                     low=max(0,int(batch_lo)-len(slots)-1)
                     high=int(batch_hi)-len(slots)-1
@@ -921,6 +966,7 @@ def partial_trials(anchors,pools,hidden_pool,facts,profiles,item_weights,room_co
                     layout_mass*=probabilities[chosen]*sum(biased)/(biased[chosen]*sum(probabilities))
                     mask,group,_=fits[chosen]
                 else:mask,group,_=geometry.choices(fits,weights=probabilities)[0]
+                if tilt:layout_mass/=tilt[mask.bit_count()]
                 if need_peak and can_witness(group):need_peak=False
                 positions.append((free&-free).bit_length()-1)
                 slots.append(group);free^=mask
@@ -940,7 +986,10 @@ def partial_trials(anchors,pools,hidden_pool,facts,profiles,item_weights,room_co
                         layout_mass*=chance
                         if not layout_mass:break
                 if not layout_mass:continue
-            if peak and conditional:
+            size_dp=getattr(control,'size_dp',None) if conditional and not subtotals and not conditioned else None
+            size_pair=size_dp.draw(slots,rng,per_layout) if size_dp else NotImplemented
+            if size_pair is None:continue
+            if peak and conditional and size_pair is NotImplemented:
                 # Split on the top grade, then condition on the first witness.
                 # These disjoint events account for ties exactly once.
                 branches=[]
@@ -963,7 +1012,9 @@ def partial_trials(anchors,pools,hidden_pool,facts,profiles,item_weights,room_co
                         cdfs[group]=(ids,cdf/cdf[-1])
                         if solver:solver.register(group)
             if conditional:
-                pair=conditioned(slots,rng,per_layout) if conditioned and not solver else NotImplemented
+                pair=size_pair
+                if pair is NotImplemented and conditioned and not solver:
+                    pair=conditioned(slots,rng,per_layout)
                 if pair is NotImplemented and split is not None:
                     pair=split.draw(slots,rng,per_layout)
                     control.job.info['mean_method']='split'
