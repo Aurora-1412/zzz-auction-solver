@@ -21,7 +21,7 @@ if mac:
                  bundle_identifier='io.github.aurora1412.auctionladder',
                  info_plist={'NSHighResolutionCapable': True,
                              'LSMinimumSystemVersion': '14.0',
-                             'CFBundleShortVersionString': '9.7.5',
+                             'CFBundleShortVersionString': '9.7.6',
                              'NSScreenCaptureUsageDescription': '读取指定窗口的拍卖盘面与线索，在本地估价。'})
 else:
     exe = EXE(pyz, a.scripts, binaries, a.datas, [], name='AuctionLadder',

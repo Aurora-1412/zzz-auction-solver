@@ -132,6 +132,75 @@ def proposal_scale(pool, weights, total):
     return tuple(high**i for i in range(len(mass)))
 
 
+def fixed_count_draws(shapes):
+    """Propose a complete sequence at a fixed item count, then correct its law.
+
+    A draw uses one size tilt throughout. Zero is the unchanged placement
+    prior. The other tilts cover denser/sparser boards. For an accepted path
+    the sum of areas is known, so only local normalizers vary by path.
+    """
+    from bisect import bisect
+    from itertools import accumulate
+    from math import exp, prod
+
+    slopes = (0., -.16, .16, -.4, .4)
+    options = [(w, rectangle(0,0,w,h), group, float(mass), w*h)
+               for w,h,group,mass in shapes if mass>0]
+    if not options:
+        return lambda *args: 0.
+    width = max(t[0] for t in options)
+    largest = max(t[4] for t in options)
+    window = 0
+    for _,mask,_,_,_ in options:
+        window |= mask
+
+    @lru_cache(maxsize=4096)
+    def choices(columns, local):
+        # Only cells in the footprint of at least one shape can affect a fit.
+        fits = [(mask,group,mass,area) for w,mask,group,mass,area in options
+                if w<=columns and local&mask==mask]
+        if not fits:
+            return None
+        cdfs = [tuple(accumulate(m*exp(beta*a) for _,_,m,a in fits)) for beta in slopes]
+        total = cdfs[0][-1]
+        return fits,cdfs,tuple(total/cdf[-1] for cdf in cdfs),total
+
+    def draw(free, count, rng, slots, positions, prior_mass=None):
+        initial = area = free.bit_count()
+        if not count:
+            return float(not free)
+        if not count<=area<=count*largest:
+            return 0.
+        branch = rng.randrange(len(slopes))
+        norms = []
+        checks = []
+        for left in range(count-1,-1,-1):
+            pos = (free & -free).bit_length()-1
+            entry = choices(min(width,12-pos%12), (free>>pos)&window)
+            if entry is None:
+                return 0.
+            fits,cdfs,ratios,total = entry
+            cdf = cdfs[branch]
+            mask,group,_,size = fits[bisect(cdf,rng.random()*cdf[-1],0,len(fits)-1)]
+            area -= size
+            if not left<=area<=left*largest:
+                return 0.
+            if prior_mass:
+                checks.append((total,free))
+            norms.append(ratios)
+            slots.append(group)
+            positions.append(pos)
+            free ^= mask<<pos
+        # q_mix / p = mean_beta exp(beta * original_area) * product(Z0 / Zbeta).
+        # Do not retry on the same board until success. Failure probability
+        # is part of the evidence for its area and visible anchors.
+        evidence = prod(total/prior_mass(mask) for total,mask in checks)
+        ratio = sum(exp(beta*initial)*prod(column)
+                    for beta,column in zip(slopes,zip(*norms)))
+        return evidence*len(slopes)/ratio
+    return draw
+
+
 def outside_cells(widths):
     """Physical cells outside the current candidate area, in the same 12-column grid."""
     return sum((4095^((1<<int(w))-1))<<(12*y) for y,w in enumerate(() if widths is None else widths))
@@ -860,6 +929,12 @@ def partial_trials(anchors,pools,hidden_pool,facts,profiles,item_weights,room_co
         area_max=min(int(area_max),prefix_capacity(caps))
         if area_min>area_max:return None
     prior_mass=getattr(control,'prior_mass',None)
+    counted=None
+    if board_only and conditional and plans is None and n_min==n_max and n_min>len(pools):
+        counted=getattr(control,'counted_draw',None)
+        if counted is None:
+            counted=fixed_count_draws(groups[hidden_pool])
+            if control is not None:control.counted_draw=counted
     scales=(getattr(control,'tilt',None),)
     counts=getattr(control,'size_counts',None)
     if scales[0] and counts and len(counts)>1:
@@ -928,6 +1003,10 @@ def partial_trials(anchors,pools,hidden_pool,facts,profiles,item_weights,room_co
                 if any(lo>hi for (lo,_),hi in zip(count_bounds,caps)):continue
                 batch_lo=max(batch_lo,sum(lo for lo,_ in count_bounds))
                 batch_hi=min(batch_hi,sum(caps))
+            if counted and free.bit_count()>22:
+                layout_mass*=counted(free,int(n_min)-len(slots),geometry,slots,positions,prior_mass)
+                if not layout_mass:continue
+                free=0
             guide=conditional and bool(free) and (batch_hi==batch_lo or board_only and (batch_hi<len(slots)+free.bit_count() or batch_lo>len(slots)+1))
             if guide:
                 try:

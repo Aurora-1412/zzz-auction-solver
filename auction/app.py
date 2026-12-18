@@ -39,7 +39,7 @@ from auction.recognition.vision import Vision,number,score,tile_quality,red_art_
 import logging
 from auction.history import clue_log
 from auction.clues import recommendations as dynamic_clues
-TITLE='拍卖计算器 · 阶梯版 9.7.5'
+TITLE='拍卖计算器 · 阶梯版 9.7.6'
 REVIEW_CLUES='打开游戏的「已有线索」，在「记录」页上下滚动。计算器会按读到的线索自动核对并重算。'
 PICKER='挽昼 蕾米埃尔 雅 薇薇安 卡芙卡 南宫羽 佩洛伊斯 艾莲 赛维里安 叶瞬光 菲欧妮 妮可'.split()
 ITEM_BY_ID={item['id']:item for item in ITEMS}

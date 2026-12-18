@@ -307,6 +307,9 @@ def sample_board(state, job, end):
     # to see a compatible layout before falling back to subtotal proposals.
     if control.size_counts:join_attempts=64
     job.info.update(join_attempts=join_attempts,subtotal_fallback=False)
+    fixed_total = counts.get('全部/件数',0)>len(pools) and area[1]-space.used>22
+    # The fast count sampler rejects incomplete paths before drawing identities.
+    batch_size=96 if fixed_total and not plans else 8
     for attempt in range(2048):
         try:
             control.check()
@@ -322,7 +325,7 @@ def sample_board(state, job, end):
                 chosen=[plans[i] for i in indices]
             else:
                 chosen=[plans[i] for i in rng.choice(len(plans),8,p=probs)] if plans else None
-            profiles = np.zeros((len(chosen),state.rows),int) if plans else board_profiles(floors,area,8,rng,widths,control.area_ratio)
+            profiles = np.zeros((len(chosen),state.rows),int) if plans else board_profiles(floors,area,batch_size,rng,widths,control.area_ratio)
             if not len(profiles):raise BoardInfeasible
             trials = partial_trials(space.anchors,pools,hidden,facts,profiles,weights,(),
                                    conditional=True, board_only=True, domain=(floors,widths), history=space.bottom_history, seed=43081+attempt,
