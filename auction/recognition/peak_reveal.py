@@ -137,8 +137,7 @@ def repeat_census(marks,effect):
     """An unchanged targeted reveal exhausts its pool only if the pool can be counted."""
     if not effect.take or effect.measure or not effect.fields:return ()
     largest=effect.select=='占格最多'
-    if effect.scope=='全部' and not effect.select and not effect.categories:
-        return (('全部',len(marks)),) if any(m.get('id') or m.get('illustrated') for m in marks) else ()
+    # An unchanged random draw can hit a known item while others remain hidden.
     if not largest and not (effect.scope=='Z' or effect.select=='最高品质'):return ()
     if effect.scope not in ('全部','Z') or (largest and effect.scope!='全部'):return ()
     sizes={a['w']*a['h'] for a in ITEMS}
@@ -209,8 +208,6 @@ class RepeatReveal:
         # A stronger subsequent sighting supersedes an earlier absence inference.
         if self.counts.get('Z',len(board))<sum(m.get('q')=='Z' for m in board):
             del self.counts['Z']
-        if self.counts.get('全部',len(board))<len(board):
-            del self.counts['全部']
         observed=Counter(f'{r[2]*r[3]}格' for m in board if (r:=outline_rect(m)))
         if any(observed[k]>n for k,n in self.counts.items() if k.endswith('格')):
             self.counts={k:n for k,n in self.counts.items() if not k.endswith('格')}

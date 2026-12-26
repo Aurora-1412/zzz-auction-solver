@@ -313,63 +313,24 @@ class BottomDarkHistory:
 
 
 class RevealCoverage:
-    """Track awarded unrestricted draws and verified returns to known objects."""
+    """Track personal draws for the tail prior. Repeats never prove a total."""
     def __init__(self):
         self.awards={}
         self.seen_awards=set()
-        self.previous=None
-        self.pending=None
-        self.covered_count=None
 
-    def observe(self,frame,turn,marks,complete):
-        phase=(turn,frame['stage'])
-        got={}
+    def observe(self,frame,turn):
+        stage=frame['stage']
         for o in frame.get('offers',()):
-            if phase[1]=='线索购买' and o.get('obtained') or phase[1]=='线索拍卖' and o.get('won') and o.get('who')==1:
-                got[(*phase,o['slot'])]=o.get('id')
-        if phase[1]=='公共线索':
-            for msg in frame.get('confirmed_text',()):
-                cid=next((k for k,t in TEXT.items() if t.rstrip('。')==msg.rstrip('。')),None)
-                if cid:got[(*phase,0)]=cid
-        new=[]
-        for key,cid in got.items():
+            bought=stage=='线索购买' and o.get('obtained')
+            won=stage=='线索拍卖' and o.get('won') and o.get('who')==1
+            if not (bought or won):continue
+            key=(turn,stage,o['slot'])
+            cid=o.get('id')
             if key in self.seen_awards or cid not in TEXT:continue
             self.seen_awards.add(key)
             r=rule(TEXT[cid])
-            unrestricted=phase[1]!='公共线索' and prefers_unmarked(r) and not r.select and r.scope=='全部' and not r.categories
-            new.append((r,unrestricted))
-            if unrestricted:self.awards[key]=r.take
-        if self.pending and self.pending[0]!=phase:self.pending=None
-        if new:
-            old=self.previous
-            # The before image must precede this award in the same turn.
-            eligible=len(new)==1 and new[0][1]
-            adjacent=old and old[0]==phase
-            self.pending=(phase,old[1],new[0][0]) if eligible and adjacent else None
-        if marks is None or not complete:return
-        if self.covered_count is not None and len(marks)>self.covered_count:self.covered_count=None
-        if self.pending:
-            _,before,award=self.pending
-            changes=[]
-            fields={'shape':'w','id':'id','q':'q','cat':'cat'}
-            represented=set()
-            for m in marks:
-                matches=[i for i,b in enumerate(before) if tile_cells(m)&tile_cells(b)]
-                if not matches:
-                    if not any(m.get(fields[f]) for f in award.fields):self.pending=None;break
-                    changes.append(False)
-                elif len(matches)==1:
-                    i=matches[0]
-                    if i in represented:self.pending=None;break
-                    represented.add(i)
-                    b=before[i]
-                    if any(m.get(fields[f]) and not b.get(fields[f]) for f in award.fields):
-                        changes.append(True)
-                else:self.pending=None;break
-            if self.pending and len(changes)>=award.take:
-                if len(changes)==award.take and any(changes) and len(represented)==len(before):self.covered_count=len(marks)
-                self.pending=None
-        self.previous=(phase,[dict(m) for m in marks])
+            if prefers_unmarked(r) and not r.select and r.scope=='全部' and not r.categories:
+                self.awards[key]=r.take
 
 
 def remember_tiles(previous,visible,partial=False):
@@ -1144,7 +1105,7 @@ class Calculator:
                 self.notice_categories=()
         coverage=self.reveal_coverage
         complete=bool(r.get('board_complete') and not rejected and marks is not None and marks==previous)
-        coverage.observe(r,s.turn,marks,complete)
+        coverage.observe(r,s.turn)
         self.peak_reveal.observe(r,s.turn,marks,complete,TEXT,self.own_role)
         self.repeat_reveal.observe(r,s.turn,marks,complete,TEXT)
         self.auto_snapshot=tuple(s.stats.values())
@@ -1173,7 +1134,7 @@ class Calculator:
         # A numeric receipt or a newly observed item takes precedence over a
         # count inferred from a repeat. Check the largest-size claims together.
         counts=self.repeat_reveal.counts
-        for scopes in (('Z',),('全部',),tuple(k for k in counts if k.endswith('格'))):
+        for scopes in (('Z',),tuple(k for k in counts if k.endswith('格'))):
             extra=[dict(scope=k,kind='件数',value=counts[k]) for k in scopes if k in counts]
             if not extra:continue
             check=state_for(direct_stats+extra,self.board_memory,s.rows,entry=entry)
@@ -1189,12 +1150,12 @@ class Calculator:
             excluded={f['scope'] for f in inferred_stats if f['kind']=='件数' and f['scope'] in ('S','Z')
                       and float(f.get('upper',f['value']))==sum(m.get('q')==f['scope'] for m in active_marks)}
             gap_facts,gap_notes=miyabi_gaps(active_marks,s.rows,self.miyabi_dark,[g for g in ('S','Z') if g not in excluded],
-                                            inferred_stats,coverage.covered_count)
+                                            inferred_stats)
             inferred_stats=[*inferred_stats,*gap_facts]
         forecast_turn=s.turn or (2 if stage=='最终拍卖' else 0)
         def board_state(stats,marks):
             return state_for(stats,marks,s.rows,s.ref,entry,self.dark_tail,forecast_turn,self.own_role,stable_dark,
-                             sum(coverage.awards.values()),coverage.covered_count,bottom_history)
+                             draws=sum(coverage.awards.values()),bottom_history=bottom_history)
         state=board_state(inferred_stats,active_marks)
         selected=next((int(v) for a,b,v in locks if (a,b)==('Z','件数')),None)
         requested=selected
@@ -1260,7 +1221,7 @@ class Calculator:
             for stats,board in alternatives:
                 subset=list(board.marks)
                 alternative=state_for(stats,subset,s.rows,s.ref,entry,board.dark_tail,forecast_turn,self.own_role,
-                                      board.dark_cells,sum(coverage.awards.values()),coverage.covered_count,bottom_history)
+                                      board.dark_cells,draws=sum(coverage.awards.values()),bottom_history=bottom_history)
                 check=evaluate(alternative)
                 if check[0]!='已读线索冲突':
                     self.dark_tail,stable_dark=board.dark_tail,board.dark_cells
